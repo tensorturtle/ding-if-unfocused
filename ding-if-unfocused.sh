@@ -8,10 +8,11 @@
 #
 # Announcement: identifies WHICH session finished (project, branch, what the
 # session has been about — from recent user requests) with a few-word outcome,
-# written by a small LLM via OpenRouter. Speech: ElevenLabs -> `say` -> ding.
-# Keys (both optional — the hook degrades gracefully without them):
-# ~/.claude/hooks/{elevenlabs,openrouter}.key (one line each), or the
-# ELEVENLABS_API_KEY / OPENROUTER_API_KEY env vars.
+# written by a small LLM via OpenRouter. Speech: local Ollama TTS (phonon)
+# -> `say` -> ding. Key (optional — the hook degrades gracefully without it):
+# ~/.claude/hooks/openrouter.key (one line), or the OPENROUTER_API_KEY env var.
+# Ollama host: OLLAMA_HOST env var (default localhost:11434); the speech model
+# needs `ollama pull phonon`.
 #
 # Debug: echo '{}' | DING_DEBUG=1 DING_FORCE=1 ~/.claude/hooks/ding-if-unfocused.sh
 #   DING_DEBUG=1  print decisions to stderr
@@ -24,10 +25,11 @@ VOLUME_FILE="$HOME/.claude/hooks/ding-volume"
 VOLUME="${DING_VOLUME:-}"
 [[ -z "$VOLUME" && -r "$VOLUME_FILE" ]] && VOLUME=$(tr -d '[:space:]' < "$VOLUME_FILE")
 VOLUME="${VOLUME:-0.4}"
-ELEVEN_VOICE="21m00Tcm4TlvDq8ikWAM"   # Rachel (premade) — set your own voice ID
-ELEVEN_MODEL="eleven_flash_v2_5"      # low-latency model
+TTS_MODEL="phonon"
+TTS_VOICE="default"
+OLLAMA_URL="${OLLAMA_HOST:-localhost:11434}"
+[[ "$OLLAMA_URL" == http* ]] || OLLAMA_URL="http://$OLLAMA_URL"
 SAY_VOICE="Samantha"
-KEY_FILE="$HOME/.claude/hooks/elevenlabs.key"
 OR_KEY_FILE="$HOME/.claude/hooks/openrouter.key"
 OR_MODEL="anthropic/claude-haiku-4.5"  # small fast model for writing the announcement
 
@@ -115,7 +117,7 @@ if [[ -n "$last_msg" && -n "$or_key" ]]; then
     max_tokens: 60,
     messages: [
       { role: "system",
-        content: "You announce to a developer running several Claude Code terminal sessions that one of them just finished. Identify the session: project name, branch if it helps, and what the session has been about, judged from the user requests. Keep the outcome to a few words at the end. One sentence, max 18 words, simple spoken language, no markdown, no code symbols, no file paths. Example: \"Your ayni health session about the voice notification hook is done and waiting for review.\"" },
+        content: "You announce to a developer running several Claude Code terminal sessions that one of them just finished. Identify the session: project name, branch if it helps, and what the session has been about, judged from the user requests. Keep the outcome to a few words at the end. One sentence, max 18 words, simple spoken language, no markdown, no code symbols, no file paths. Write numbers and abbreviations out as spoken words. Example: \"Your ayni health session about the voice notification hook is done and waiting for review.\"" },
       { role: "user", content: $ctx }
     ]
   }')
@@ -133,25 +135,21 @@ if [[ -z "$text" ]]; then
 fi
 debug "announce: $text"
 
-# ---------- speak: ElevenLabs -> say -> ding ----------
-eleven_key=${ELEVENLABS_API_KEY:-}
-[[ -z "$eleven_key" && -r "$KEY_FILE" ]] && eleven_key=$(tr -d '[:space:]' < "$KEY_FILE")
-
-if [[ -n "$eleven_key" ]]; then
-  tmp=$(mktemp -t claude-tts).mp3
-  if curl -sf --max-time 15 \
-      -X POST "https://api.elevenlabs.io/v1/text-to-speech/${ELEVEN_VOICE}?output_format=mp3_44100_128" \
-      -H "xi-api-key: $eleven_key" -H "Content-Type: application/json" \
-      -d "$(jq -n --arg t "$text" --arg m "$ELEVEN_MODEL" '{text: $t, model_id: $m}')" \
-      -o "$tmp" && [[ -s "$tmp" ]]; then
-    debug "spoken via ElevenLabs"
-    afplay -v "$VOLUME" "$tmp" >/dev/null 2>&1
-    rm -f "$tmp"
-    exit 0
-  fi
+# ---------- speak: Ollama TTS -> say -> ding ----------
+tmp=$(mktemp -t claude-tts).wav
+# Generous timeout: the first request after idle has to load the model.
+if curl -sf --max-time 25 "$OLLAMA_URL/v1/audio/speech" \
+    -H "Content-Type: application/json" \
+    -d "$(jq -n --arg t "$text" --arg m "$TTS_MODEL" --arg v "$TTS_VOICE" \
+        '{model: $m, voice: $v, input: $t, response_format: "wav"}')" \
+    -o "$tmp" && [[ -s "$tmp" ]]; then
+  debug "spoken via Ollama ($TTS_MODEL)"
+  afplay -v "$VOLUME" "$tmp" >/dev/null 2>&1
   rm -f "$tmp"
-  debug "ElevenLabs failed (key lacks text_to_speech permission?), falling back to say"
+  exit 0
 fi
+rm -f "$tmp"
+debug "Ollama TTS failed (not running, or phonon not pulled?), falling back to say"
 
 if say -v "$SAY_VOICE" "[[volm $VOLUME]] $text" 2>/dev/null; then
   debug "spoken via macOS say"

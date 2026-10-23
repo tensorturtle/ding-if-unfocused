@@ -8,7 +8,7 @@ Stay focused on the pane where Claude is working and it stays silent. Switch to 
 
 > *"Your ayni health session about fixing the stream unread divider is done and ready."*
 
-Built for running several Claude Code sessions at once: the announcement leads with **which session** finished — project, branch, and what that session has been about — so you know where to switch, without a lecture on what was done. It's written by a small LLM from the session transcript and spoken with an ElevenLabs voice. Every stage degrades gracefully: no OpenRouter key → mechanical text trim; no ElevenLabs key → macOS `say`; no audio at all → a plain Glass ding.
+Built for running several Claude Code sessions at once: the announcement leads with **which session** finished — project, branch, and what that session has been about — so you know where to switch, without a lecture on what was done. It's written by a small LLM from the session transcript and spoken locally by [Ollama](https://ollama.com)'s text-to-speech — no audio leaves your machine and there's no TTS API key. Every stage degrades gracefully: no OpenRouter key → mechanical text trim; Ollama not running → macOS `say`; no audio at all → a plain Glass ding.
 
 ## How it works
 
@@ -19,7 +19,7 @@ On every [`Stop` hook](https://docs.claude.com/en/docs/claude-code/hooks) event 
    - If so, does the active iTerm2 session's tty (AppleScript) match *this* Claude Code's tty (found by walking up the process tree)?
    - Both true → you're watching → exit silently. A Claude Code in a background tab or unfocused split pane still announces.
 2. **Builds the announcement** — gathers session identity (project directory, git branch, the last few user requests from the session transcript, plus Claude's final message) and asks a small model via OpenRouter (default `anthropic/claude-haiku-4.5`) to write one spoken sentence, max 18 words, that names the session and its topic first and keeps the outcome to a few words. Anything that looks like an API key is redacted before the context is sent, and `<system-reminder>` blocks are filtered out.
-3. **Speaks it** — via ElevenLabs TTS (default model `eleven_flash_v2_5`), played with `afplay`.
+3. **Speaks it** — via Ollama's OpenAI-compatible `/v1/audio/speech` endpoint with the [Phonon](https://ollama.com/library/phonon) model (31M parameters, ~100 MB, a fraction of a second per announcement), played with `afplay`.
 
 Why not the xterm focus-tracking escape sequence (`CSI ?1004h`)? That's the right tool *inside* a TUI — but a hook is a subprocess that doesn't own the terminal's input stream (Claude Code does). So the hook detects focus from the outside instead. `focus_demo.py` in this repo demonstrates the in-band approach for the curious.
 
@@ -28,7 +28,7 @@ Why not the xterm focus-tracking escape sequence (`CSI ?1004h`)? That's the righ
 - macOS (uses `lsappinfo`, `osascript`, `afplay`, `say`)
 - iTerm2 (pane-level focus detection is iTerm2-specific; on other terminals it would need adapting)
 - `jq`, `curl`
-- Optional: an [ElevenLabs](https://elevenlabs.io) API key with the *Text to Speech* permission
+- Optional: [Ollama](https://ollama.com) v0.40.9 or later, with `ollama pull phonon`
 - Optional: an [OpenRouter](https://openrouter.ai) API key
 
 ## Install
@@ -60,15 +60,20 @@ Add the hook to `~/.claude/settings.json` (merge with any existing `hooks` key):
 }
 ```
 
-Drop in your keys (both optional):
+Pull the speech model (optional; without it you get macOS `say`):
 
 ```bash
-echo 'sk_your_elevenlabs_key' > ~/.claude/hooks/elevenlabs.key
-echo 'sk-or-your_openrouter_key' > ~/.claude/hooks/openrouter.key
-chmod 600 ~/.claude/hooks/*.key
+ollama pull phonon
 ```
 
-Environment variables `ELEVENLABS_API_KEY` / `OPENROUTER_API_KEY` take precedence over the key files if set.
+Drop in your OpenRouter key (optional):
+
+```bash
+echo 'sk-or-your_openrouter_key' > ~/.claude/hooks/openrouter.key
+chmod 600 ~/.claude/hooks/openrouter.key
+```
+
+The `OPENROUTER_API_KEY` environment variable takes precedence over the key file if set.
 
 Open `/hooks` in Claude Code (or restart it) so the new hook is picked up, then test:
 
@@ -83,8 +88,9 @@ echo '{}' | DING_FORCE=1 DING_DEBUG=1 ~/.claude/hooks/ding-if-unfocused.sh
 | What | Where | Default |
 |---|---|---|
 | Volume (0.0–1.0, all tiers) | `echo 0.3 > ~/.claude/hooks/ding-volume`, or `DING_VOLUME` env var | `0.4` |
-| ElevenLabs voice | `ELEVEN_VOICE` variable in the script | Rachel (`21m00Tcm4TlvDq8ikWAM`) |
-| ElevenLabs TTS model | `ELEVEN_MODEL` in the script | `eleven_flash_v2_5` |
+| Ollama server | `OLLAMA_HOST` env var | `localhost:11434` |
+| Speech model | `TTS_MODEL` in the script | `phonon` |
+| Speech voice | `TTS_VOICE` in the script | `default` |
 | Summary LLM | `OR_MODEL` in the script | `anthropic/claude-haiku-4.5` |
 | macOS `say` voice (fallback) | `SAY_VOICE` in the script | `Samantha` |
 | Fallback ding sound | `SOUND` in the script | `Glass.aiff` |
@@ -96,7 +102,7 @@ Nothing here is load-bearing; every failure just steps down a tier:
 ```
 focus unknown ──────────────► stay silent (never annoy a focused user)
 OpenRouter down / no key ───► "<project> session on branch <branch> finished."
-ElevenLabs down / no key ───► macOS `say`
+Ollama down / no phonon ────► macOS `say`
 `say` fails ────────────────► Glass ding
 ```
 
